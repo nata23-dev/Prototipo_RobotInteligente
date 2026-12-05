@@ -15,6 +15,7 @@ agarrar, buscar la estación, acercarse a ella y soltar.
 4. Un ayudante del brazo mueve la base a 35° para que la cámara vea y a 75° para agarrar.
 5. En «Paso a paso» cada decisión se muestra con su motivo; si la operadora la rechaza, el robot propone otra.
 6. Agregamos el modo «solo agarre»: reconoce, se acerca, cierra la garra y comprueba si la sujetó.
+7. Regla del último tramo: si la pieza ya está alineada en el punto de empuje, avanzar el tramo medido y cerrar.
 
 ## ¿Dónde está el código?
 Rutas dentro de `../05_Integracion_del_Sistema/`:

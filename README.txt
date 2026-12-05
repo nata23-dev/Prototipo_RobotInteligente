@@ -92,6 +92,58 @@ Sin estas mediciones el robot espera y muestra «Falta calibrar»; no inventa va
   4. Orientación de la cámara: «rotation» y «flip_horizontal» en config.local.json.
 Guía completa: 01_Documentacion\docs_tecnicos\GUIA_CALIBRACION_FISICA.md
 
+7b. CALIBRAR EL ÚLTIMO TRAMO
+----------------------------
+Con la pieza dentro de la garra la cámara la ve cortada o tapada. Por eso el robot se
+acerca hasta el último punto donde la ve COMPLETA (el «punto de empuje»), avanza en recto
+un tiempo medido (grip.final_push_ms, de 50 a 200 ms) y cierra. Con ese valor, x_target,
+size_norm_grip y grip_roi se miden EN EL PUNTO DE EMPUJE, no dentro de la garra.
+Sin grip.final_push_ms (null) todo funciona como antes.
+  1. Ruedas en el aire al encender (P0). Luego el robot en la mesa, con la luz real. En
+     Manual: base a 75° y garra abierta (60°). Cierre la app antes de medir (la cámara
+     acepta un solo cliente).
+  2. Ponga el CUBO dentro de la garra, donde al cerrarla lo sujetaría firme, y marque ese
+     lugar con cinta (si hace falta, compruébelo cerrando desde Manual).
+  3. Aleje el cubo en línea recta mientras corre el medidor:
+       ..\..\.venv\Scripts\python.exe tools\medicion\medir_punto_empuje.py
+     Pare cuando diga «PUNTO VÁLIDO» (una mancha que no toca el borde). Marque ese punto
+     y mida con regla la distancia entre las dos marcas.
+  4. En ese punto tome 3 mediciones y copie lo que sugiere: grip_roi en Configuración >
+     Visión artificial; x_target y size_norm_grip en la sección "grip" de
+     autonomy.local.json.
+  5. Calcule el tiempo con la tabla medida (50 ms = 2,1 cm; 100 ms = 6,3 cm;
+     200 ms = 13,5 cm): interpole entre los dos puntos más cercanos y sume unos 10 ms.
+     Si da más de 200 ms, busque un punto de empuje más cercano que siga siendo válido.
+  6. Compruébelo en Manual: con el cubo en el punto de empuje, un avance de ese tiempo
+     debe dejarlo entre las quijadas, donde lo marcó. Ajuste de 10 en 10 ms, repítalo
+     3 veces y guarde el valor en grip.final_push_ms (autonomy.local.json).
+  7. Prueba completa: «Paso a paso» con «solo agarre», el cubo rojo y 3 intentos
+     supervisados. Anote en cada intento si quedó «sujeta».
+
+7c. HABILITAR EL AUTOMÁTICO «INSISTIR HASTA AGARRAR»
+----------------------------------------------------
+En este modo el robot repite buscar → reconocer → alinear → acercarse → empujar →
+cerrar → retroceder y verificar, sin pedir aprobaciones, hasta que la pieza quede
+sujeta. Nunca es infinito: se detiene por éxito, por intentos
+(max_intentos_agarre_total, 12), por tiempo de ciclo, por búsqueda agotada, por límite
+de retroceso (max_retroceso_total_ms, 1200 ms) o por cualquier falla de seguridad.
+Habilitarlo es una decisión de la operadora; la app no lo hace sola:
+  1. Haga primero la prueba completa en «Paso a paso» (7b, paso 7) y revise que las
+     propuestas tengan sentido.
+  2. P0: el archivo autonomy.local.p0.json lo crea usted a mano, solo si ya diagnosticó
+     la rueda que gira al encender y la tiene contenida (por ejemplo, siempre enciende
+     con las ruedas en el aire). Formato:
+       {"p0_contenido": true, "nota": "<qué comprobó físicamente>"}
+     Si ya existe porque usó «Paso a paso», no hay que hacer nada.
+  3. En autonomy.local.json ponga a mano "hardware_allowed": true y, en
+     "comportamiento", "solo_agarre": true y "agarre_persistente": true, con los
+     límites que quiera (max_intentos_agarre_total, retroceso_reintento_ms,
+     max_retroceso_total_ms).
+  4. Antes de iniciar: robot en el PISO o con al menos 50 cm libres alrededor, el cubo
+     de frente, la batería cargada y una persona con el STOP GLOBAL a la mano.
+  5. Al terminar, o ante cualquier duda, presione STOP y desarme.
+La pestaña Automático muestra «Intento N de M» y el motivo del final.
+
 8. LIMITACIONES (LO QUE TODAVÍA NO FUNCIONA BIEN)
 -------------------------------------------------
   - La CNN acierta 74,5 % en validación y 78,6 % con una sesión nueva, pero con fotos
