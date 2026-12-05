@@ -22,8 +22,9 @@ APP_REL = "03_Codigos_Fuente/05_Integracion_del_Sistema"
 CARPETAS = ("01_Documentacion", "02_Diagramas_y_Esquematicos", "03_Codigos_Fuente",
             "04_Dataset_y_Modelo_Entrenado", "05_Evidencias", "06_Presentacion")
 RAIZ_PERMITIDA = set(CARPETAS) | {
-    "README.txt", "INSTALAR.bat", "INICIAR_APLICACION.bat", "MOVER_ARCHIVOS_LOCALES.bat",
-    ".gitignore", ".gitattributes", "AGENTS.md", "CLAUDE.md"}
+    "README.md", "README.txt", "requirements.txt",
+    "INSTALAR.bat", "INICIAR_APLICACION.bat",
+    ".gitignore", ".gitattributes"}
 TEMAS = ("01_Heuristica", "02_Procesamiento_de_Imagenes", "03_Redes_Neuronales",
          "04_Logica_Difusa")
 LEEME_TEMAS = [f"03_Codigos_Fuente/{t}/LEEME.md" for t in TEMAS]
@@ -114,7 +115,7 @@ class EstructuraEntregaTest(unittest.TestCase):
             bases = (REPO_ROOT, ROOT, REPO_ROOT / "03_Codigos_Fuente")
             with self.subTest(ruta=token):
                 self.assertTrue(any((b / token).exists() for b in bases), token)
-        for nombre in ("INSTALAR.bat", "INICIAR_APLICACION.bat", "MOVER_ARCHIVOS_LOCALES.bat"):
+        for nombre in ("INSTALAR.bat", "INICIAR_APLICACION.bat"):
             self.assertTrue((REPO_ROOT / nombre).is_file())
 
 
