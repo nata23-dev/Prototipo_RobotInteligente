@@ -1,0 +1,15 @@
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.bat text eol=crlf
+*.pdf binary
+*.keras binary
+*.png binary
+*.jpg binary
+*.zip binary
+03_Codigos_Fuente/05_Integracion_del_Sistema/firmware/** -text
+# La carpeta de entrega del dataset y los modelos se guarda byte a byte.
+04_Dataset_y_Modelo_Entrenado/** -text
+04_Dataset_y_Modelo_Entrenado/dataset/metadata/** -text whitespace=cr-at-eol
+05_Evidencias/** -text -whitespace
+03_Codigos_Fuente/05_Integracion_del_Sistema/calibration/*.json text eol=lf
