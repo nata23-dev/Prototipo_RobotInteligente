@@ -38,6 +38,11 @@ Reglas de seguridad añadidas (defensa en profundidad, además de I3 de M4):
   rechaza o deja caducar en «Paso a paso» NO se envió: no aborta; se vuelve a
   proponer con una imagen nueva (no es un reenvío). Cualquier otra orden de base
   no ejecutada ⇒ ``ABORT``.
+* **Último tramo medido** (``PULSE adelante`` en ``RECOGER``): la base ya está en
+  ``arm.base_grasp_deg`` (``RECOGER`` es etapa de agarre: si no lo está, la orden no
+  se ejecuta y se mueve antes la base) y la garra debe estar ABIERTA (último objetivo
+  aceptado ≥ 60°); si no, ``ABORT`` sin enviar el pulso. Son ángulos ORDENADOS, no
+  posiciones medidas. La base nunca se sube con la pieza cerca (``NEAR_KEEP_STAGES``).
 * «Paso a paso» con alternativas: las alternativas de la heurística solo se
   conservan si NO exigen mover la base y, si cierran la garra, cumplen las
   mismas reglas de cierre; ``on_alternative`` se reenvía a la heurística.
@@ -305,9 +310,23 @@ class ArmSequencer:
         return (f"cierre_sin_angulo_por_figura: {label} sin ángulo de cierre configurado (no "
                 "se usa un plan genérico sobre una pieza)")
 
+    def _push_problem(self, decision):
+        """Motivo por el que el último tramo no puede enviarse (o ``None``)."""
+        motion = decision.motion
+        if decision.kind is not ActionKind.PULSE or decision.stage is not S.RECOGER \
+                or motion is None or motion.pattern != "adelante":
+            return None
+        if self._commanded != self.settings.grasp_deg:
+            return (f"empuje_sin_base_en_agarre: la base debe estar en "
+                    f"{self.settings.grasp_deg}° (ángulo ordenado) antes del último tramo")
+        if self._gripper is not None and self._gripper < GRIPPER_HOME_DEG:
+            return (f"empuje_con_garra_no_abierta: último objetivo de garra {self._gripper}° "
+                    f"(ordenado); el último tramo exige la garra abierta a {GRIPPER_HOME_DEG}°")
+        return None
+
     def _close_guard(self, decision, percept):
         """Cierre de garra solo con forma confirmada y su ángulo (I3 + M10)."""
-        problem = self._close_problem(decision)
+        problem = self._close_problem(decision) or self._push_problem(decision)
         return None if problem is None else self._abort(problem)
 
     def _required_base(self, decision) -> int:

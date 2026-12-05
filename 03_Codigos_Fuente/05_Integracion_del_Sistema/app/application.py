@@ -871,10 +871,13 @@ class Application:
             machine = getattr(session.decide, "machine", None)
             if machine is not None and hasattr(machine, "result"):
                 st = getattr(machine, "state", None)
+                attempt = getattr(machine, "attempt_text", None)
                 status["behavior"] = {
                     "result": machine.result,
                     "reason": getattr(st, "result_reason", None),
                     "stage": machine.stage.value,
+                    # «Intento N de M» del modo «insistir hasta agarrar» (None fuera de él).
+                    "attempt": attempt() if callable(attempt) else None,
                 }
         return status
 

@@ -21,6 +21,17 @@ Ciclo (``docs/app_fisica/COMPORTAMIENTO_FISICO.md``):
    ``PULSE atras`` corto ⇒ cuadros «después» ⇒ ``sujeta`` / ``no_sujeta_cerca`` /
    ``no_sujeta_lejos`` (**estimación visual con umbrales sin calibrar**: cerrar la
    garra no confirma agarre). 3 fallos ⇒ abrir, descartar y seguir buscando.
+   **Último tramo medido** (``grip.final_push_ms`` no nulo): en el último punto donde
+   la pieza se ve completa (el «punto de empuje»: ``size_norm_grip``, ``x_target`` y
+   ``grip_roi`` se miden AHÍ) se da UN ``PULSE adelante`` recto de 50–200 ms sin usar la
+   imagen; con un cuadro nuevo y el robot detenido se cierra sin exigir la pieza en la
+   ROI (puede verse cortada o tapada). Si la imagen nueva la muestra completa, lejos y
+   alineada, el empuje no tuvo efecto: no se cierra y se vuelve a ``APROXIMAR``.
+   **Insistir hasta agarrar** (``solo_agarre`` + ``agarre_persistente``): un fallo
+   nunca descarta la pieza; abrir ⇒ ``PULSE atras`` de ``retroceso_reintento_ms`` ⇒
+   volver a alinear y repetir. Termina por éxito, por ``max_intentos_agarre_total``,
+   por tiempo de ciclo, por búsqueda agotada (``sin_objetivo``), por
+   ``max_retroceso_total_ms`` o por seguridad.
 5. **Buscar estación** (base a 35° con la pieza): ArUco de la forma (cubo 0,
    cilindro 1, prisma 2). Sin él ⇒ giro de 45°; 8 giros ⇒ fin
    ``estacion_no_encontrada`` **sin abrir la garra**.
@@ -46,7 +57,7 @@ import math
 import threading
 
 from ai import heuristics
-from app import motion_policy
+from app import autonomy_config, motion_policy
 from app.contract_adapters import destination_for_shape
 from app.contracts import (
     ACTUATION_KINDS,
@@ -65,7 +76,14 @@ from app.contracts import (
 S = BehaviorStage
 GRIPPER = "garra"
 GRIPPER_OPEN_DEG = 60  # garra abierta (Anexo A)
-TERMINAL_RESULTS = ("completado", "sin_figuras", "estacion_no_encontrada", "abortado")
+TERMINAL_RESULTS = ("completado", "sin_figuras", "estacion_no_encontrada", "abortado",
+                    "agarre_completado", "agotado_intentos_agarre", "limite_retroceso",
+                    "sin_objetivo", "tiempo_de_ciclo_agotado")
+# Pieza «completa, lejos y alineada» tras el empuje: el empuje no tuvo efecto.
+PUSH_NO_EFFECT_RATIO = 0.8
+# Tras retroceder, una pieza completa con tamaño cercano a ``size_norm_grip`` (el del
+# punto de empuje) quedó atrás: no está sujeta.
+PUSH_LEFT_BEHIND_TOL = 0.25
 LATERALS = motion_policy.AUTONOMOUS_FORBIDDEN_PATTERNS
 VISUAL_NOTE = "estimación visual, no medición física"
 _SOLO_FIN = ("modo solo agarre: pieza sujeta según la verificación visual; robot detenido con "
@@ -86,6 +104,14 @@ def default_config() -> dict:
         # retroceder para verificar y TERMINAR con la pieza sujeta. No exige ni usa
         # las estaciones ArUco. Desactivado por defecto: el ciclo completo no cambia.
         "solo_agarre": False,
+        # «Insistir hasta agarrar» (solo con ``solo_agarre``): un fallo de agarre nunca
+        # descarta la pieza; se abre, se retrocede un pulso recto medido y se repite.
+        # El ciclo termina por éxito, por intentos, por tiempo, por búsqueda agotada,
+        # por límite de retroceso o por seguridad (nunca es infinito).
+        "agarre_persistente": False,
+        "max_intentos_agarre_total": 12,
+        "retroceso_reintento_ms": 150,
+        "max_retroceso_total_ms": 1200,
         "observe_frames": 3,
         "pending_wait_frames": 8,
         "search_turn_deg": 45.0,
@@ -121,6 +147,9 @@ _INT = {
     "release_back_ms": (50, 700),
     "max_discarded_per_cycle": (1, 50),
     "max_wait_frames": (5, 1000),
+    "max_intentos_agarre_total": (1, 30),
+    "retroceso_reintento_ms": (50, 200),
+    "max_retroceso_total_ms": (200, 3000),
 }
 _NUM = {
     "search_turn_deg": (5.0, 90.0),
@@ -150,9 +179,12 @@ def validate_config(section) -> dict:
         raise ValueError(f"comportamiento: claves desconocidas {unknown}")
     c = copy.deepcopy(reference)
     c.update(copy.deepcopy(dict(section)))
-    for key in ("calibrated", "solo_agarre"):
+    for key in ("calibrated", "solo_agarre", "agarre_persistente"):
         if type(c[key]) is not bool:
             raise ValueError(f"comportamiento.{key}: booleano")
+    if c["agarre_persistente"] and not c["solo_agarre"]:
+        raise ValueError("comportamiento.agarre_persistente exige solo_agarre: true (insistir "
+                         "hasta agarrar solo existe en el modo «solo agarre»)")
     for key, (low, high) in _INT.items():
         if type(c[key]) is not int or not low <= c[key] <= high:
             raise ValueError(f"comportamiento.{key}: entero entre {low} y {high}")
@@ -294,6 +326,16 @@ class BehaviorState:
     approaches: int = 0
     grip_attempts: int = 0
     before: tuple | None = None  # (ex, size_norm, color, in_grip_roi) antes de retroceder
+    before_hidden: bool = False  # «antes» es la estimación guardada (pieza no visible)
+    # Último tramo medido: ``push_estimate`` = (ex, size_norm, color, track) en el punto
+    # de empuje, ANTES de avanzar; ``pushed`` = el empuje de este intento se ejecutó.
+    pushed: bool = False
+    push_estimate: tuple | None = None
+    push_no_effect: int = 0
+    # «Insistir hasta agarrar»: contadores del CICLO (nunca se reinician dentro de él).
+    total_attempts: int = 0
+    back_total_ms: int = 0
+    cycle_started_at: float | None = None
     lost: int = 0
     no_motion: int = 0
     settled: bool = False  # la difusa no movió por zona muerta / en rango
@@ -318,6 +360,12 @@ class BehaviorParams:
     marker_far: float | None
     marker_deposit: float | None
     grip_close: Mapping  # forma → ángulo de cierre (contacto − apriete)
+    final_push_ms: int | None = None  # último tramo medido (None ⇒ comportamiento anterior)
+    max_no_effect: int = 2  # empujes «sin efecto» seguidos tolerados (limits.max_no_effect)
+
+    @property
+    def persistent(self) -> bool:
+        return bool(self.c["solo_agarre"] and self.c["agarre_persistente"])
 
 
 def params_from_config(config: Mapping, pulse_table, model=None) -> BehaviorParams:
@@ -325,7 +373,11 @@ def params_from_config(config: Mapping, pulse_table, model=None) -> BehaviorPara
     if not isinstance(config, Mapping) or "schema_version" not in config:
         raise TypeError("config: configuración de autonomía completa")
     h = heuristics.params_from_config(config, model)
+    full = autonomy_config.validate(config)
     c = validate_config(config.get("comportamiento"))
+    if c["retroceso_reintento_ms"] > h.global_max_ms:
+        raise ValueError("comportamiento.retroceso_reintento_ms no puede superar "
+                         "limits.global_max_ms (tope de pulsos en automático)")
     hfov = (config.get("motion_policy") or {}).get("camera_hfov_deg")
     squeeze = h.h("grip_squeeze_deg") or 0
     contacts = h.h("grip_contact_deg") or {}
@@ -338,6 +390,8 @@ def params_from_config(config: Mapping, pulse_table, model=None) -> BehaviorPara
         marker_far=h.h("marker_size_norm_far"),
         marker_deposit=h.h("marker_size_norm_deposit"),
         grip_close=closes,
+        final_push_ms=full["grip"]["final_push_ms"],
+        max_no_effect=full["limits"]["max_no_effect"],
     )
 
 
@@ -404,6 +458,11 @@ class BehaviorMachine:
             "giros_estacion": st.station_turns,
             "acercamientos_reconocimiento": st.approaches,
             "intentos_agarre": st.grip_attempts,
+            "intentos_agarre_total": st.total_attempts,
+            "max_intentos_agarre_total": (self.params.c["max_intentos_agarre_total"]
+                                          if self.params.persistent else None),
+            "retroceso_total_ms": st.back_total_ms,
+            "empujes_sin_efecto": st.push_no_effect,
             "descartadas": [
                 {"motivo": d.reason, "color": d.color, "intentos": d.attempts,
                  "rumbo_estimado_deg": round(d.heading_deg, 1)}
@@ -414,6 +473,13 @@ class BehaviorMachine:
             "eventos": list(self.events),
             "verificacion_calibrada": bool(self.params.c["calibrated"]),
         }
+
+    def attempt_text(self) -> str | None:
+        """«Intento N de M» del modo «insistir hasta agarrar» (``None`` fuera de él)."""
+        if not self.params.persistent:
+            return None
+        return (f"Intento {self.state.total_attempts} de "
+                f"{self.params.c['max_intentos_agarre_total']}")
 
     # -- registro ------------------------------------------------------------
 
@@ -607,12 +673,21 @@ class BehaviorMachine:
             return self._abort(st, now, "entrada_invalida: outcome")
         if st.stage is S.INACTIVO:
             st = replace(st, stage=S.BUSCAR, phase="inicio")
+        if st.cycle_started_at is None:
+            st = replace(st, cycle_started_at=now)
+        if self.params.persistent and now - st.cycle_started_at > self.params.h.cycle_timeout_s:
+            return self._finish(st, now, "tiempo_de_ciclo_agotado",
+                                f"se superó limits.cycle_timeout_s "
+                                f"({self.params.h.cycle_timeout_s:g} s) sin un agarre verificado; "
+                                "robot detenido")
         # 1) Resultado de la orden anterior.
         if outcome is not None:
             result = self._consume(st, percept, outcome, now)
             if isinstance(result, tuple):
                 return result
             st = result
+            if st.result == "abortado":  # p. ej. empuje sin ACK: terminal, sin reenvío
+                return self._abort(st, now, st.result_reason or "abortado")
             if st.result is not None:  # p. ej. «solo agarre» terminado al confirmar
                 return st, self._done(st)
         if st.pending is not None:
@@ -698,6 +773,8 @@ class BehaviorMachine:
         if outcome.kind == "drive":
             st = replace(st, heading_deg=(st.heading_deg + heading_delta(
                 self.params.table, outcome.pattern, outcome.ms)) % 360.0)
+            if outcome.pattern == "atras":  # retroceso acumulado del ciclo (borde de la mesa)
+                st = replace(st, back_total_ms=st.back_total_ms + int(outcome.ms or 0))
             if outcome.status == "objetivo_perdido":
                 return self._lost_target(st, now)
         return self._after(st, option, outcome, now)
@@ -736,10 +813,24 @@ class BehaviorMachine:
                 track, label, color = switch
                 st = replace(st, target_track=track, target_label=label, target_color=color)
             return st
+        if tag == "empujar":
+            if outcome.ack_at is None:
+                return self._abort(st, now, "empuje_sin_confirmacion: el último tramo no tiene "
+                                            "ACK; la orden no se reenvía")[0]
+            self._event(now, "empuje", ms=outcome.ms, intento=st.total_attempts + 1)
+            return replace(st, phase="cerrar", pushed=True)
         if tag == "cerrar":
             return replace(st, phase="antes")
         if tag == "retro_verificar":
             return replace(st, phase="verificar")
+        if tag == "abrir_reintento":
+            self._event(now, "agarre", clasificacion=option.get("klass"),
+                        intento=st.total_attempts)
+            return replace(st, phase="retroceder_reintento", before=None, pushed=False,
+                           push_estimate=None)
+        if tag == "retro_reintento":
+            return replace(st, stage=S.ALINEAR, phase="acercar", before=None, lost=0,
+                           settled=False)
         if tag == "confirmar_sujeta":
             self._event(now, "agarre", clasificacion="sujeta", intento=st.grip_attempts)
             if self.params.c["solo_agarre"]:
@@ -750,17 +841,24 @@ class BehaviorMachine:
                            turn_step=0, before=None)
         if tag == "abrir_cerca":
             self._event(now, "agarre", clasificacion="no_sujeta_cerca", intento=st.grip_attempts)
+            if self.params.final_push_ms is not None:
+                # Con el último tramo, volver a cerrar sin moverse repetiría el error:
+                # abrir, volver a APROXIMAR y repetir el empuje con una imagen nueva.
+                return replace(st, stage=S.APROXIMAR, phase="acercar", before=None, lost=0,
+                               pushed=False, push_estimate=None)
             return replace(st, phase="cerrar", before=None)
         if tag == "abrir_lejos":
             self._event(now, "agarre", clasificacion="no_sujeta_lejos", intento=st.grip_attempts)
-            return replace(st, stage=S.ALINEAR, phase="acercar", before=None, lost=0)
+            return replace(st, stage=S.ALINEAR, phase="acercar", before=None, lost=0,
+                           pushed=False, push_estimate=None)
         if tag == "abrir_descartar":
             st = self._discard(st, now, "agarre_agotado", st.grip_attempts)
             # target_size=None: tras descartar, la base vuelve a 35° (especificación),
             # aunque la pieza descartada siga cerca.
             return replace(st, stage=S.BUSCAR, phase="observar", turns=0, turn_step=0,
                            target_track=None, target_label=None, target_model=None,
-                           target_size=None, grip_attempts=0, before=None)
+                           target_size=None, grip_attempts=0, before=None, pushed=False,
+                           push_estimate=None)
         if tag == "abrir_soltar":
             return replace(st, phase="retroceder")
         if tag == "retro_soltar":
@@ -912,6 +1010,12 @@ class BehaviorMachine:
 
     def _no_figure(self, st, now):
         c = self.params.c
+        if st.turns >= c["max_search_turns"] and self.params.persistent:
+            return self._finish(st, now, "sin_objetivo",
+                                f"búsqueda agotada: {st.turns} giros de "
+                                f"{c['search_turn_deg']:g}° "
+                                f"sin volver a ver la pieza ({st.total_attempts} intentos de "
+                                "agarre); robot detenido")
         if st.turns >= c["max_search_turns"]:
             return self._finish(st, now, "sin_figuras",
                                 f"{st.turns} giros de {c['search_turn_deg']:g}° (≈360°) sin "
@@ -1048,6 +1152,10 @@ class BehaviorMachine:
             if abs(target.ex) > h.h("grip_ex_tolerance"):
                 return self._goto(st, S.ALINEAR, "acercar", now, "desalineada en rango")
             if target.in_grip_roi:
+                if self.params.final_push_ms is not None:
+                    # Último punto donde la pieza se ve completa: último tramo medido.
+                    return self._goto(st, S.RECOGER, "empujar", now, "en el punto de empuje",
+                                      pushed=False)
                 return self._goto(st, S.RECOGER, "cerrar", now, "en rango de agarre")
             return self._wait(st, "en rango pero fuera de la zona de agarre de la imagen")
         profile = "aproximacion" if target.size_norm < far else "final"
@@ -1083,34 +1191,111 @@ class BehaviorMachine:
     # -- 4. Agarrar -------------------------------------------------------------------
 
     def _recoger(self, st, percept, now):
+        if st.phase == "empujar":
+            return self._empujar(st, percept, now)
         if st.phase == "cerrar":
             return self._cerrar(st, percept, now)
         if st.phase == "antes":
             return self._antes(st, percept, now)
         if st.phase == "verificar":
             return self._verificar(st, percept, now)
+        if st.phase == "retroceder_reintento":
+            return self._retroceder_reintento(st, percept, now)
         return self._abort(st, now, f"fase_desconocida: recoger/{st.phase}")
 
     def _close_angle(self, st):
         return self.params.grip_close.get(st.target_label)
 
-    def _cerrar(self, st, percept, now):
+    def _missing_close(self, st):
+        """Calibraciones necesarias ANTES de cerrar (o de empujar para cerrar)."""
         c = self.params.c
         solo = c["solo_agarre"]
         # Modo «solo agarre»: el ciclo termina con la pieza sujeta, así que no se exigen
         # las calibraciones de estación, de soltar ni de giro de búsqueda de estación.
         missing = [] if solo else self._missing_station()
-        angle = self._close_angle(st)
-        if angle is None:
+        if self._close_angle(st) is None:
             missing.append(f"ángulo de cierre de {st.target_label}")
         missing += self._missing_pulse("atras", c["verify_back_ms"])
         if not solo:
             missing += self._missing_pulse("atras", c["release_back_ms"])
             missing += self._missing_turn()
+        if self.params.persistent:
+            missing += self._missing_pulse("atras", c["retroceso_reintento_ms"])
+        return missing
+
+    def _attempt_suffix(self, total):
+        """« (intento N de M)» del modo persistente; vacío fuera de él."""
+        if not self.params.persistent:
+            return ""
+        return f" (Intento {total} de {self.params.c['max_intentos_agarre_total']})"
+
+    def _exhausted_total(self, st, now):
+        c = self.params.c
+        return self._finish(st, now, "agotado_intentos_agarre",
+                            f"{st.total_attempts} intentos de agarre sin una pieza sujeta "
+                            f"(tope comportamiento.max_intentos_agarre_total = "
+                            f"{c['max_intentos_agarre_total']}); robot detenido")
+
+    def _empujar(self, st, percept, now):
+        """Último tramo medido: UN avance recto de ``grip.final_push_ms`` desde el punto
+        donde la pieza se ve completa. Durante ese tramo no se usa la imagen."""
+        c, p = self.params.c, self.params
+        ms = p.final_push_ms
+        missing = self._missing_close(st) + self._missing_pulse("adelante", ms)
+        if missing:
+            return self._wait_missing(st, missing)
+        if p.persistent and st.total_attempts >= c["max_intentos_agarre_total"]:
+            return self._exhausted_total(st, now)
+        st, target = self._reacquire(st, percept, now)
+        ready, why = heuristics.grip_ready(st, percept, target, now, p.h)
+        if ready and target.size_norm < p.h.size_norm_grip:
+            ready, why = False, "fuera_del_punto_de_empuje"
+        if not ready:
+            if st.wait_frames > c["max_wait_frames"] // 4:
+                return self._goto(st, S.ALINEAR, "acercar", now, f"empuje no listo: {why}")
+            return self._wait(st, f"último tramo no autorizado todavía: {why}")
+        if st.frames < 1:
+            return self._wait(st, "esperando una imagen nueva antes del último tramo")
+        suffix = self._attempt_suffix(st.total_attempts + 1)
+        option = self._pulse(
+            S.RECOGER, "adelante", ms,
+            f"último tramo medido: avanzar {ms} ms en recto desde el punto donde la pieza se "
+            f"ve completa; la cámara no puede verla dentro de la garra{suffix}",
+            "empujar", track=target.track_id)
+        cancel, _ = self._turn_option(st, S.BUSCAR, "alternativa: cancelar e ir a buscar",
+                                      "giro", leave_target=True)
+        # Última estimación VÁLIDA antes del empuje (la imagen deja de ser fiable después).
+        estimate = (target.ex, target.size_norm, target.color, target.track_id)
+        return self._emit(st, now, option, (cancel,), push_estimate=estimate,
+                          target_ex=target.ex, target_size=target.size_norm,
+                          target_color=target.color)
+
+    def _complete_far_aligned(self, st, percept):
+        """Pieza del color objetivo vista COMPLETA (una sola mancha), lejos (tamaño
+        menor que ``size_norm_grip`` × 0,8) y alineada: el empuje no tuvo efecto."""
+        h = self.params.h
+        color = st.target_color
+        same = [t for t in percept.targets if t.color == color]
+        if len(same) != 1:
+            return None  # ausente, partida en dos manchas o ambigua: no es «completa»
+        piece = same[0]
+        if piece.size_norm < PUSH_NO_EFFECT_RATIO * h.size_norm_grip \
+                and abs(piece.ex) <= h.h("grip_ex_tolerance"):
+            return piece
+        return None
+
+    def _cerrar(self, st, percept, now):
+        c = self.params.c
+        missing = self._missing_close(st)
+        angle = self._close_angle(st)
         if missing:
             # Se espera ANTES de cerrar: nunca se sujeta una pieza sin poder depositarla
             # (en modo «solo agarre» basta con poder cerrar y verificar).
             return self._wait_missing(st, missing)
+        if self.params.persistent and st.total_attempts >= c["max_intentos_agarre_total"]:
+            return self._exhausted_total(st, now)
+        if st.pushed:
+            return self._cerrar_tras_empuje(st, percept, now, angle)
         st, target = self._reacquire(st, percept, now)
         ready, why = heuristics.grip_ready(st, percept, target, now, self.params.h)
         if not ready:
@@ -1120,19 +1305,70 @@ class BehaviorMachine:
         if st.frames < 1:
             return self._wait(st, "esperando una imagen nueva antes de cerrar")
         attempt = st.grip_attempts + 1
+        if self.params.persistent:
+            limit = self._attempt_suffix(st.total_attempts + 1).strip(" ()").lower()
+        else:
+            limit = f"intento {attempt} de {c['grip_max_attempts']}"
         option = self._servo(S.RECOGER, angle,
-                             f"agarrar (intento {attempt} de {c['grip_max_attempts']}): cerrar "
+                             f"agarrar ({limit}): cerrar "
                              f"a {angle}° ({st.target_label}); cerrar no confirma agarre",
                              "cerrar")
         return self._emit(st, now, option, grip_attempts=attempt,
+                          total_attempts=st.total_attempts + 1,
                           target_ex=target.ex, target_size=target.size_norm,
                           target_color=target.color)
+
+    def _cerrar_tras_empuje(self, st, percept, now, angle):
+        """Cierre tras el último tramo: NO se exige ``grip_ready`` sobre la imagen (la
+        pieza puede estar tapada por la quijada o cortada por el borde). Se exige que el
+        empuje se ejecutara (ACK de la orden pendiente, comprobado en ``_consume``) y una
+        imagen nueva con el robot detenido."""
+        if st.frames < 1:
+            return self._wait(st, "esperando una imagen nueva tras el último tramo (robot "
+                                  "detenido)")
+        piece = self._complete_far_aligned(st, percept)
+        if piece is not None:
+            count = st.push_no_effect + 1
+            self._event(now, "empuje_sin_efecto", veces=count,
+                        size_norm=round(piece.size_norm, 3))
+            if count > self.params.max_no_effect:
+                return self._abort(st, now, f"empuje_sin_efecto_repetido: {count} veces seguidas "
+                                            "la pieza siguió completa y lejos (limits."
+                                            "max_no_effect)")
+            return self._goto(st, S.APROXIMAR, "acercar", now,
+                              "último tramo sin efecto: la pieza sigue completa y lejos; no "
+                              "se cierra", pushed=False, push_estimate=None,
+                              push_no_effect=count, target_track=piece.track_id)
+        ex0, size0, color0, _track0 = st.push_estimate
+        attempt, total = st.grip_attempts + 1, st.total_attempts + 1
+        if self.params.persistent:
+            limit = f"intento {total} de {self.params.c['max_intentos_agarre_total']}"
+        else:
+            limit = f"intento {attempt} de {self.params.c['grip_max_attempts']}"
+        option = self._servo(S.RECOGER, angle,
+                             f"agarrar tras el último tramo ({limit}): cerrar a {angle}° "
+                             f"({st.target_label}); la pieza puede no verse dentro de la "
+                             "garra; cerrar no confirma agarre", "cerrar")
+        return self._emit(st, now, option, grip_attempts=attempt, total_attempts=total,
+                          push_no_effect=0, target_ex=ex0, target_size=size0,
+                          target_color=color0)
 
     def _match(self, st, percept, ex, size, color):
         same = [t for t in percept.targets if t.color == color]
         if not same:
             return None
         return min(same, key=lambda t: (abs(t.ex - ex) + abs(t.size_norm - size), t.track_id))
+
+    def _back_limit(self, st, now, ms):
+        """Modo persistente: el retroceso que superaría el acumulado NO se emite."""
+        c = self.params.c
+        if not self.params.persistent or st.back_total_ms + ms <= c["max_retroceso_total_ms"]:
+            return None
+        return self._finish(st, now, "limite_retroceso",
+                            f"el retroceso acumulado ({st.back_total_ms} ms) más {ms} ms "
+                            f"superaría comportamiento.max_retroceso_total_ms "
+                            f"({c['max_retroceso_total_ms']} ms); robot detenido (borde de "
+                            "la mesa)")
 
     def _antes(self, st, percept, now):
         c = self.params.c
@@ -1141,15 +1377,19 @@ class BehaviorMachine:
             return waiting
         target = self._target(st, percept) or self._match(
             st, percept, st.target_ex or 0.0, st.target_size or 0.0, st.target_color)
+        hidden = target is None
         if target is not None:
             before = (target.ex, target.size_norm, target.color, target.in_grip_roi)
-        else:  # la garra puede ocultarla: se usa la última estimación
+        else:  # la garra puede ocultarla: se usa la última estimación (antes del empuje)
             before = (st.target_ex or 0.0, st.target_size or 0.0, st.target_color, True)
         ms = c["verify_back_ms"]
+        limit = self._back_limit(st, now, ms)
+        if limit is not None:
+            return limit
         option = self._pulse(S.RECOGER, "atras", ms,
                              f"verificación visual del agarre: retroceder {ms} ms (tabla "
                              "medida) y comparar", "retro_verificar")
-        return self._emit(st, now, option, before=before)
+        return self._emit(st, now, option, before=before, before_hidden=hidden)
 
     def classify(self, st, percept):
         """Clasificación visual tras retroceder (estimación; umbrales sin calibrar).
@@ -1159,7 +1399,21 @@ class BehaviorMachine:
         """
         c, h = self.params.c, self.params.h
         ex0, size0, color, _ = st.before
+        if st.push_estimate is not None and h.size_norm_grip:
+            # Tras el último tramo: una pieza COMPLETA (una sola mancha) con un tamaño
+            # cercano al del punto de empuje quedó atrás, aunque coincida con «antes».
+            same = [t for t in percept.targets if t.color == color]
+            if len(same) == 1 and abs(same[0].size_norm / h.size_norm_grip - 1.0) \
+                    <= PUSH_LEFT_BEHIND_TOL:
+                return "no_sujeta_cerca", (f"quedó atrás, completa y con el tamaño del punto "
+                                           f"de empuje ({same[0].size_norm:.3f}≈"
+                                           f"{h.size_norm_grip:.3f})")
         after = self._match(st, percept, ex0, size0, color)
+        if after is None and st.push_estimate is not None and st.before_hidden:
+            # Tras el último tramo, oculta al cerrar y también tras retroceder: una pieza
+            # que quedó atrás se vería completa delante; sigue tapada dentro de la garra.
+            return "sujeta", ("no visible al cerrar ni tras retroceder: sigue tapada dentro "
+                              "de la garra (no quedó delante)")
         if after is None:
             return "no_sujeta_lejos", "pieza no visible tras retroceder"
         ratio = after.size_norm / size0 if size0 > 0 else float("inf")
@@ -1184,6 +1438,8 @@ class BehaviorMachine:
         prefix = f"Verificación visual ({VISUAL_NOTE}{uncal}): "
         self._event(now, "verificacion", clasificacion=klass, detalle=detail[:100],
                     intento=st.grip_attempts)
+        if self.params.persistent:
+            return self._verificar_persistente(st, now, klass, detail, prefix)
         angle = self._close_angle(st)
         exhausted = st.grip_attempts >= c["grip_max_attempts"]
         if c["solo_agarre"]:
@@ -1191,8 +1447,12 @@ class BehaviorMachine:
         else:
             held_text = f"SUJETA ({detail}) → mantener cerrada y buscar la estación"
         held = self._servo(S.RECOGER, angle, prefix + held_text, "confirmar_sujeta")
-        near = self._servo(S.RECOGER, GRIPPER_OPEN_DEG, prefix + "NO sujeta, cerca → abrir y "
-                           "volver a cerrar", "abrir_cerca")
+        if self.params.final_push_ms is not None:
+            near_text = ("NO sujeta, cerca → abrir y volver a aproximar para repetir el "
+                         "último tramo")
+        else:
+            near_text = "NO sujeta, cerca → abrir y volver a cerrar"
+        near = self._servo(S.RECOGER, GRIPPER_OPEN_DEG, prefix + near_text, "abrir_cerca")
         far = self._servo(S.RECOGER, GRIPPER_OPEN_DEG, prefix + "NO sujeta, lejos → abrir y "
                           "acercarse con pulsos cortos", "abrir_lejos")
         drop = self._servo(S.RECOGER, GRIPPER_OPEN_DEG, prefix + f"NO sujeta tras "
@@ -1211,6 +1471,50 @@ class BehaviorMachine:
             return self._emit(st, now, drop, (held,))
         primary, other = (near, far) if klass == "no_sujeta_cerca" else (far, near)
         return self._emit(st, now, primary, (other, held))
+
+    def _verificar_persistente(self, st, now, klass, detail, prefix):
+        """«Insistir hasta agarrar»: un fallo nunca descarta la pieza. Abrir, retroceder
+        un pulso recto medido y volver a alinear con una imagen nueva; el ciclo termina
+        al llegar a ``max_intentos_agarre_total`` sin emitir ninguna orden más."""
+        c = self.params.c
+        angle = self._close_angle(st)
+        exhausted = st.total_attempts >= c["max_intentos_agarre_total"]
+        attempt = self._attempt_suffix(st.total_attempts).strip()
+        held = self._servo(S.RECOGER, angle, prefix + f"SUJETA → mantener cerrada y terminar "
+                           f"(modo solo agarre, {attempt}); {detail}", "confirmar_sujeta")
+        back = c["retroceso_reintento_ms"]
+        retry = self._servo(S.RECOGER, GRIPPER_OPEN_DEG,
+                            prefix + f"NO sujeta ({klass}) → abrir, retroceder {back} ms en "
+                            f"recto y volver a intentar ({attempt}); {detail}",
+                            "abrir_reintento", klass=klass)
+        if klass == "sujeta":
+            if c["calibrated"]:
+                self._event(now, "agarre", clasificacion="sujeta", intento=st.total_attempts)
+                return self._finish(st, now, "agarre_completado", _SOLO_FIN)
+            return self._emit(st, now, held, () if exhausted else (retry,))
+        if exhausted:
+            self._event(now, "agarre", clasificacion=klass, intento=st.total_attempts)
+            return self._exhausted_total(st, now)
+        return self._emit(st, now, retry, (held,))
+
+    def _retroceder_reintento(self, st, percept, now):
+        """Reintento persistente: UN pulso recto ``atras`` para volver a ver la pieza
+        completa; después se vuelve a ALINEAR/APROXIMAR con una imagen nueva."""
+        c = self.params.c
+        if st.frames < 1:
+            return self._wait(st, "esperando una imagen nueva tras abrir la garra")
+        ms = c["retroceso_reintento_ms"]
+        missing = self._missing_pulse("atras", ms)
+        if missing:
+            return self._wait_missing(st, missing)
+        limit = self._back_limit(st, now, ms)
+        if limit is not None:
+            return limit
+        suffix = self._attempt_suffix(st.total_attempts)
+        option = self._pulse(S.RECOGER, "atras", ms,
+                             f"reintento: retroceder {ms} ms en recto (tabla medida) para "
+                             f"volver a ver la pieza completa{suffix}", "retro_reintento")
+        return self._emit(st, now, option)
 
     # -- 5-6. Estación -----------------------------------------------------------------
 

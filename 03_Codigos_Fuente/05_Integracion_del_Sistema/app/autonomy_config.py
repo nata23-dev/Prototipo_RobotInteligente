@@ -43,6 +43,9 @@ DEFAULT_COLOR_VETO = {"rojo": True, "verde": False, "azul": False}
 # ``ai.color_check.VETO_ESTIMATORS`` (una prueba lo comprueba).
 COLOR_VETO_ESTIMATORS = ("lab_seg_kmeans", "hsv_rangos")
 DEFAULT_COLOR_VETO_ESTIMATOR = "lab_seg_kmeans"
+# Último tramo medido (``grip.final_push_ms``): un solo avance recto por intento.
+FINAL_PUSH_MS_MIN = 50
+FINAL_PUSH_MS_MAX = 200
 # Nombres que esta configuración jamás puede contener (no guarda secretos).
 _SECRET_KEY = re.compile(r"password|passwd|api_?key|secret|token|ssid|credential", re.I)
 _PROTECTED_NAMES = ("config.local.json", "ui.local.json", "vision_profiles.local.json")
@@ -127,6 +130,12 @@ def defaults() -> dict:
             "size_norm_far": None,
             "size_norm_grip": None,
             "calibrated": False,
+            # Último tramo medido (ms): avance recto desde el punto donde la pieza se
+            # ve completa (punto de empuje) hasta que entra en la garra. ``None`` ⇒
+            # comportamiento anterior (cerrar cuando la pieza está en la ROI). Con un
+            # valor, ``x_target``, ``size_norm_grip`` y ``vision.grip_roi`` se miden
+            # EN EL PUNTO DE EMPUJE, no con la pieza dentro de la garra.
+            "final_push_ms": None,
         },
         # M10: política de movimiento fino (giros; zona muerta angular). Opcional en
         # el archivo: ausente ⇒ estos valores. ``camera_hfov_deg`` nulo = sin medir.
@@ -231,6 +240,11 @@ def _with_optional_keys(c):
     if isinstance(c, dict) and "schema_version" in c and "motion_policy" not in c:
         c = copy.deepcopy(c)
         c["motion_policy"] = motion_policy.defaults()
+    # ``grip.final_push_ms`` no existía antes del 05/12/2026 (misma regla).
+    grip = c.get("grip") if isinstance(c, dict) else None
+    if isinstance(grip, dict) and "final_push_ms" not in grip:
+        c = copy.deepcopy(c)
+        c["grip"]["final_push_ms"] = None
     # ``comportamiento`` no existía antes del 04/12/2026 (misma regla).
     if isinstance(c, dict) and "schema_version" in c and "comportamiento" not in c:
         c = copy.deepcopy(c)
@@ -300,6 +314,12 @@ def validate(c) -> dict:
     _num(grip["size_norm_far"], 0, 1.5, "grip.size_norm_far", optional=True, low_open=True)
     _num(grip["size_norm_grip"], 0, 1.5, "grip.size_norm_grip", optional=True, low_open=True)
     _bool(grip["calibrated"], "grip.calibrated")
+    _int(grip["final_push_ms"], FINAL_PUSH_MS_MIN, FINAL_PUSH_MS_MAX, "grip.final_push_ms "
+         "(último tramo medido: avance recto desde el punto donde la pieza se ve completa "
+         "hasta que entra en la garra)", optional=True)
+    if grip["final_push_ms"] is not None and grip["final_push_ms"] > limits["global_max_ms"]:
+        raise ValueError("grip.final_push_ms no puede superar limits.global_max_ms "
+                         "(tope de pulsos en automático)")
     if (
         grip["size_norm_far"] is not None
         and grip["size_norm_grip"] is not None

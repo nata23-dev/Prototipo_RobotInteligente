@@ -45,6 +45,13 @@ RESULT_TEXT = {
     "estacion_no_encontrada": "Estación no encontrada: detenido sujetando la pieza",
     "agarre_completado": "Agarre completado (modo solo agarre): pieza sujeta según la "
                          "verificación visual; garra cerrada",
+    "agotado_intentos_agarre": "Sin agarre: se agotaron los intentos de agarre del ciclo; "
+                               "robot detenido",
+    "limite_retroceso": "Detenido por límite de retroceso: el robot ya retrocedió lo máximo "
+                        "permitido en el ciclo (protección del borde de la mesa)",
+    "sin_objetivo": "Sin objetivo: la búsqueda terminó sin volver a ver la pieza",
+    "tiempo_de_ciclo_agotado": "Tiempo de ciclo agotado sin un agarre verificado; robot "
+                               "detenido",
     "abortado": "Abortado",
 }
 TERMINAL_RUNNER_STATES = ("completado", "abortado", "cancelado", "error")
@@ -430,6 +437,7 @@ class AutomaticTab(ttk.Frame):
         set_value(self.gates_var, "\n".join(gate_lines) or "Sin bloqueos para este modo.")
         self._render_proposal()
         behavior = status.get("behavior")
+        attempt = (behavior or {}).get("attempt")
         if behavior and behavior.get("result"):
             text = RESULT_TEXT.get(behavior["result"], behavior["result"])
             reason = behavior.get("reason") or ""
@@ -437,7 +445,8 @@ class AutomaticTab(ttk.Frame):
                                        + (f"\n{reason}" if reason else ""))
         if runner is not None:
             set_value(self.cycle_var, f"Ciclo {last['cycle'] if last else 0} · "
-                                      f"{STAGE_TEXT.get(stage, stage or 'sin etapa')}")
+                                      f"{STAGE_TEXT.get(stage, stage or 'sin etapa')}"
+                                      + (f" · {attempt}" if attempt else ""))
             finish = (runner["state"], runner["finish_reason"])
             if runner["state"] in TERMINAL_RUNNER_STATES and finish != self._last_finish:
                 self._last_finish = finish
