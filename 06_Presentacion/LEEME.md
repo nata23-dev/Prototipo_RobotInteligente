@@ -1,10 +1,11 @@
 # Presentación
 
-Aquí va la presentación con la que explicamos el proyecto.
+Aquí está la presentación con la que explicamos el proyecto:
+
+- `Robot_Inteligente_4WD_Presentacion.pdf`: presentación final del proyecto.
 
 ## Falta
-- `Robot_Inteligente_4WD_Presentacion.pdf`: todavía no la agregamos al repositorio.
-- La versión editable de la presentación.
+- La versión editable (`.pptx`), pendiente de agregar por el equipo.
 
-Mientras tanto, el reporte y la explicación de cada tema están en `01_Documentacion/` y en
+El reporte completo y la explicación de cada tema están en `01_Documentacion/` y en
 los LEEME de `03_Codigos_Fuente/`.

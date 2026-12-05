@@ -31,30 +31,33 @@ Cada tema tiene un LEEME corto en 03_Codigos_Fuente\01... a 04... que señala su
 
 3. INSTALACIÓN
 --------------
-  1. Copie o descomprima esta carpeta completa (por ejemplo en C:\Prototipo_RobotInteligente).
+  1. Copie o clone esta carpeta completa (por ejemplo en C:\Prototipo_RobotInteligente).
      No mueva los archivos .bat de la carpeta raíz.
-  2. Haga doble clic en INSTALAR.bat.
+  2. Haga doble clic en INSTALAR.bat (o cree un entorno virtual y ejecute
+     pip install -r requirements.txt).
   3. Espere el mensaje «Instalación terminada». Se crea la carpeta .venv en la raíz.
 
 Las dependencias están en 03_Codigos_Fuente\05_Integracion_del_Sistema\requirements.txt:
 OpenCV (con ArUco), NumPy, Pillow y Requests, con versiones fijas. No hace falta
 TensorFlow para usar la aplicación.
 
-4. CONFIGURACIÓN
-----------------
-  1. Entre a 03_Codigos_Fuente\05_Integracion_del_Sistema.
-  2. Copie config.example.json y nombre la copia config.local.json.
-  3. Llene, con los datos de SU robot:
-       - robot_url: dirección del ESP32 principal (por ejemplo http://<ip-del-robot>).
-       - camera_url: dirección del video de la ESP32-CAM.
-       - api_key: la clave del robot. También se puede escribir desde la aplicación
-         (Configuración > Conectividad).
-  4. config.local.json es privado: nunca lo suba a Git ni lo comparta.
+4. CONFIGURACIÓN PRIVADA (CLON NUEVO)
+-------------------------------------
+Los archivos *.local*.json son privados y nunca se suben a Git. Si ya tenían la
+aplicación configurada en otra carpeta:
+  1. Copie config.local.json y autonomy.local*.json desde la carpeta donde tenían la app
+     a 03_Codigos_Fuente\05_Integracion_del_Sistema\.
+  2. Revise que classifier.model_dir apunte a 04_Dataset_y_Modelo_Entrenado/modelo_en_uso
+     y que dataset_dir apunte a ../../04_Dataset_y_Modelo_Entrenado/dataset.
+  3. Importante: la app necesita su configuración local para que la CNN confirme figuras
+     (los umbrales por defecto en modelo_en_uso/metadata.json están en 1,0).
 
-Para NUESTRO robot conviene copiar calibration\config.compartida.json en lugar de
-config.example.json: ya trae los valores que calibramos (cámara girada 270°, patrones de
-motores, servos y HSV), sin la clave. Si la imagen se ve en espejo, active
-flip_horizontal. Las opciones de la autonomía van en autonomy.local.json, junto a main.py.
+Si es una instalación desde cero:
+  1. Entre a 03_Codigos_Fuente\05_Integracion_del_Sistema.
+  2. Copie config.example.json (o calibration\config.compartida.json para nuestro robot)
+     y nombre la copia config.local.json.
+  3. Llene robot_url, camera_url y api_key con los datos de SU robot (o escríbalos en
+     Configuración > Conectividad dentro de la aplicación).
 
 5. EJECUCIÓN Y ENCENDIDO SEGURO (P0)
 ------------------------------------
@@ -103,18 +106,16 @@ Guía completa: 01_Documentacion\docs_tecnicos\GUIA_CALIBRACION_FISICA.md
 
 9. MAPA DE CARPETAS
 -------------------
-  01_Documentacion\              Bitácora y documentos técnicos.
-  02_Diagramas_y_Esquematicos\   Diagramas del sistema.
+  01_Documentacion\              Reporte entregado y documentos técnicos.
+  02_Diagramas_y_Esquematicos\   Diagramas eléctricos, de conexión y del sistema.
   03_Codigos_Fuente\
      01_Heuristica\              LEEME: dónde está y cómo funciona la heurística.
      02_Procesamiento_de_Imagenes\  LEEME del procesamiento de imágenes.
      03_Redes_Neuronales\        LEEME de la CNN.
      04_Logica_Difusa\           LEEME de la lógica difusa.
      05_Integracion_del_Sistema\ LA APLICACIÓN COMPLETA (main.py, pruebas, firmware).
-  04_Dataset_y_Modelo_Entrenado\ Fotos, recortes de entrenamiento y modelos de la CNN.
-  05_Evidencias\                 Evidencias físicas y de software (separadas en su LEEME).
+  04_Dataset_y_Modelo_Entrenado\ Fotos, recortes, modelos de la CNN y gráficas.
+  05_Evidencias\                 Capturas de la app, evidencias físicas y de software.
   06_Presentacion\               Presentación del proyecto.
-  INSTALAR.bat                   Instala el entorno.
+  INSTALAR.bat                   Instala el entorno .venv.
   INICIAR_APLICACION.bat         Abre la aplicación.
-  MOVER_ARCHIVOS_LOCALES.bat     Solo para quien ya usaba una versión anterior: mueve sus
-                                 archivos privados a la carpeta nueva sin sobrescribir.
